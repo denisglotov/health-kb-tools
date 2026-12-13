@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +23,11 @@ DEFAULT_KB_DIR = Path(os.environ.get("HEALTH_KB_DIR", TOOLS_DIR.parent / "health
 DEFAULT_BUILD_DIR = TOOLS_DIR / "build"
 
 MIN_RECENT_LOG_CHARS = 4500
+ROOT_EXCLUDED_FILES = {"AGENTS.md", "README.md", "private.md"}
+
+
+def is_excluded_measurement_export(path: Path) -> bool:
+    return path.parent.name == "measurements" and path.name.endswith("-export.md")
 
 
 def state_order_from_overview(state_dir: Path) -> list[str]:
@@ -91,12 +97,29 @@ def collect_file_groups(kb_dir: Path, recent_logs_count: int = 1) -> tuple[list[
     if records_dir.exists():
         for subdir in sorted(p for p in records_dir.iterdir() if p.is_dir()):
             extra.extend(
-                p
-                for p in sorted(subdir.glob("*.md"))
-                if not (subdir.name == "measurements" and p.name.endswith("-export.md"))
+                p for p in sorted(subdir.glob("*.md")) if not is_excluded_measurement_export(p)
             )
 
     return primary, extra
+
+
+def find_unbundled_files(kb_dir: Path, bundled: list[Path]) -> list[str]:
+    bundled_set = set(bundled)
+    unexpected: list[str] = []
+    for path in sorted(kb_dir.rglob("*.md")):
+        rel = path.relative_to(kb_dir)
+        if ".git" in rel.parts or path in bundled_set:
+            continue
+        if len(rel.parts) == 1 and path.name in ROOT_EXCLUDED_FILES:
+            continue
+        if (
+            len(rel.parts) == 3
+            and rel.parts[0] == "records"
+            and is_excluded_measurement_export(path)
+        ):
+            continue
+        unexpected.append(rel.as_posix())
+    return unexpected
 
 
 def rel_path(path: Path, kb_dir: Path) -> str:
@@ -218,6 +241,9 @@ def main() -> None:
     ts_label = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     primary_files, extra_files = collect_file_groups(kb_dir, recent_logs_count=args.recent_logs)
+    bundled_files = primary_files + extra_files
+    assert len(set(bundled_files)) == len(bundled_files), "Duplicate file across primary/extra"
+    unbundled = find_unbundled_files(kb_dir, bundled_files)
 
     primary_text = build_primary_bundle(primary_files, extra_files, kb_dir, ts_label)
     extra_text = build_extra_bundle(extra_files, kb_dir, ts_label)
@@ -243,6 +269,14 @@ def main() -> None:
             f"{name:7s}: {display_path(path)} "
             f"({len(files)} files, {lines} lines, {chars:,} chars, ~{approx_tokens:,} tokens)"
         )
+
+    if unbundled:
+        print(
+            f"Warning: {len(unbundled)} unbundled .md file(s) in {kb_dir}:",
+            file=sys.stderr,
+        )
+        for rel in unbundled:
+            print(f"  - {rel}", file=sys.stderr)
 
 
 if __name__ == "__main__":
