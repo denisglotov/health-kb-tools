@@ -1,0 +1,4 @@
+/build/
+.DS_Store
+.ruff_cache/
+__pycache__/
